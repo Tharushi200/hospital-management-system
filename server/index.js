@@ -1314,4 +1314,5 @@ if (fs.existsSync(distDir)) {
 initDatabase().finally(() => {
   app.listen(PORT, () => {
     console.log(`HMS Server running on http://localhost:${PORT}`);
-  });});
+  });
+});
