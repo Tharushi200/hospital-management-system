@@ -1,32 +1,58 @@
 const crypto = require('crypto');
 
-// In-memory session store with automatic session timeout (Section 4: Security)
-const sessions = new Map();
-const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+const SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000; // 2 hours
+const revokedTokens = new Set();
+
+function getAuthSecret() {
+  if (process.env.AUTH_SECRET) return process.env.AUTH_SECRET;
+  const seed = `${process.env.DB_HOST || 'localhost'}|${process.env.DB_USER || 'root'}|${process.env.DB_PASSWORD || 'hms-local'}|hms-auth-v1`;
+  return crypto.createHash('sha256').update(seed).digest('hex');
+}
+
+function signPayload(encodedPayload) {
+  return crypto
+    .createHmac('sha256', getAuthSecret())
+    .update(encodedPayload)
+    .digest('base64url');
+}
 
 function createSession(user) {
-  const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, {
+  const payload = {
     user,
-    lastActivity: Date.now()
-  });
-  return token;
+    iat: Date.now(),
+    exp: Date.now() + SESSION_TIMEOUT_MS
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = signPayload(encodedPayload);
+  return `${encodedPayload}.${signature}`;
 }
 
 function getSession(token) {
-  if (!token) return null;
-  const session = sessions.get(token);
-  if (!session) return null;
-  if (Date.now() - session.lastActivity > SESSION_TIMEOUT_MS) {
-    sessions.delete(token);
+  if (!token || typeof token !== 'string' || revokedTokens.has(token)) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+
+  const [encodedPayload, providedSig] = parts;
+  const expectedSig = signPayload(encodedPayload);
+
+  const providedBuf = Buffer.from(providedSig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
     return null;
   }
-  session.lastActivity = Date.now();
-  return session;
+
+  try {
+    const payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+    if (!payload || !payload.user || typeof payload.exp !== 'number') return null;
+    if (Date.now() > payload.exp) return null;
+    return { user: payload.user, lastActivity: payload.iat };
+  } catch {
+    return null;
+  }
 }
 
 function destroySession(token) {
-  if (token) sessions.delete(token);
+  if (token) revokedTokens.add(token);
 }
 
 function authenticate(req, res, next) {
