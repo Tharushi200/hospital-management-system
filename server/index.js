@@ -7,10 +7,17 @@ const multer = require('multer');
 const { pool, query, queryOne, initDatabase, hashPassword, verifyPassword, logAudit } = require('./db/database');
 const { createSession, destroySession, authenticate, authorize } = require('./middleware/auth');
 
-initDatabase();
-
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+app.get('/api/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({ status: 'ok', database: 'connected' });
+  } catch (err) {
+    res.status(503).json({ status: 'degraded', database: err.message });
+  }
+});
 
 app.use(cors());
 app.use(express.json());
@@ -1304,6 +1311,7 @@ if (fs.existsSync(distDir)) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`HMS Server running on http://localhost:${PORT}`);
-});
+initDatabase().finally(() => {
+  app.listen(PORT, () => {
+    console.log(`HMS Server running on http://localhost:${PORT}`);
+  });});
