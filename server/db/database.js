@@ -130,9 +130,11 @@ async function initDatabase() {
     if (!colNames.has('dispensed_at')) {
       await pool.query('ALTER TABLE Medical_Records ADD COLUMN dispensed_at VARCHAR(50) NULL');
     }
+    return true;
   } catch (err) {
     console.error('Database connection warning:', err.message);
     console.error('Check DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, and DB_SSL (or DATABASE_URL) environment variables.');
+    return false;
   }
 }
 
