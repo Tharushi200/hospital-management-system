@@ -9,6 +9,30 @@ const { createSession, destroySession, authenticate, authorize } = require('./mi
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const isVercel = Boolean(process.env.VERCEL);
+const uploadsDir = isVercel ? '/tmp/uploads' : path.join(__dirname, '..', 'uploads');
+const backupsDir = isVercel ? '/tmp/hms-backups' : path.join(__dirname, 'backups');
+
+let dbReady = false;
+let dbInitPromise = null;
+async function ensureDbInitialized() {
+  if (dbReady) return;
+  if (!dbInitPromise) {
+    dbInitPromise = initDatabase().then((ok) => {
+      if (ok) dbReady = true;
+      dbInitPromise = null;
+    });
+  }
+  await dbInitPromise;
+}
+
+app.use(cors());
+app.use(express.json());
+app.use('/uploads', express.static(uploadsDir));
+app.use('/api', async (req, res, next) => {
+  await ensureDbInitialized();
+  next();
+});
 
 app.get('/api/health', async (req, res) => {
   try {
@@ -19,13 +43,9 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-app.use(cors());
-app.use(express.json());
-app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
-
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    const dir = path.join(__dirname, '..', 'uploads');
+    const dir = uploadsDir;
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     cb(null, dir);
   },
@@ -1229,7 +1249,7 @@ app.get('/api/admin/backup', authenticate, authorize('Administrator'), asyncHand
 }));
 
 app.get('/api/admin/backups', authenticate, authorize('Administrator'), asyncHandler(async (req, res) => {
-  const dir = path.join(__dirname, 'backups');
+  const dir = backupsDir;
   if (!fs.existsSync(dir)) return res.json([]);
   const files = fs.readdirSync(dir)
     .filter((f) => f.endsWith('.json'))
@@ -1242,7 +1262,7 @@ app.get('/api/admin/backups', authenticate, authorize('Administrator'), asyncHan
 }));
 
 app.post('/api/admin/backup-now', authenticate, authorize('Administrator'), asyncHandler(async (req, res) => {
-  const dir = path.join(__dirname, 'backups');
+  const dir = backupsDir;
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const tables = ['Roles', 'Departments', 'Users', 'Patients', 'Patient_Documents', 'Doctors', 'Appointments', 'Admissions', 'Medical_Records', 'Laboratory_Tests', 'Pharmacy', 'Billing', 'Payments', 'Employees', 'Staff_Attendance', 'Leave_Records', 'Audit_Logs'];
   const backup = { exported_at: new Date().toISOString(), database: process.env.DB_NAME || 'hms_db', type: req.body?.type || 'Full Backup', tables: {} };
@@ -1303,16 +1323,20 @@ app.post('/api/admin/restore', authenticate, authorize('Administrator'), asyncHa
   }
 }));
 
-const distDir = path.join(__dirname, '..', 'dist');
-if (fs.existsSync(distDir)) {
-  app.use(express.static(distDir));
-  app.get('/{*splat}', (req, res) => {
-    res.sendFile(path.join(distDir, 'index.html'));
+if (!isVercel) {
+  const distDir = path.join(__dirname, '..', 'dist');
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+  
+  ensureDbInitialized().finally(() => {
+    app.listen(PORT, () => {
+      console.log(`HMS Server running on http://localhost:${PORT}`);
+    });
   });
 }
 
-initDatabase().finally(() => {
-  app.listen(PORT, () => {
-    console.log(`HMS Server running on http://localhost:${PORT}`);
-  });
-});
+module.exports = app;
