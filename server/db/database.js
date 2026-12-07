@@ -19,16 +19,51 @@ if (fs.existsSync(envPath)) {
   }
 }
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'hms_db',
-  waitForConnections: true,
-  connectionLimit: 10,
-  decimalNumbers: true
-});
+function buildPoolConfig() {
+  const dbUrl = process.env.DATABASE_URL || process.env.DB_URL;
+  const base = {
+    waitForConnections: true,
+    connectionLimit: 10,
+    decimalNumbers: true
+  };
+
+  let useSsl = ['true', '1', 'required'].includes((process.env.DB_SSL || '').toLowerCase());
+
+  if (dbUrl) {
+    const parsed = new URL(dbUrl);
+    const sslParam = (parsed.searchParams.get('ssl-mode') || parsed.searchParams.get('ssl') || '').toLowerCase();
+    if (sslParam === 'required' || sslParam === 'true') {
+      useSsl = true;
+    }
+    Object.assign(base, {
+      host: parsed.hostname,
+      port: Number(parsed.port || 3306),
+      user: decodeURIComponent(parsed.username),
+      password: decodeURIComponent(parsed.password),
+      database: parsed.pathname.replace(/^\//, '') || process.env.DB_NAME || 'hms_db'
+    });
+  } else {
+    Object.assign(base, {
+      host: process.env.DB_HOST || 'localhost',
+      port: Number(process.env.DB_PORT || 3306),
+      user: process.env.DB_USER || 'root',
+      password: process.env.DB_PASSWORD || '',
+      database: process.env.DB_NAME || 'hms_db'
+    });
+  }
+
+  if (useSsl) {
+    base.ssl = {
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED === 'true'
+    };
+  }
+
+  return base;
+}
+
+const poolConfig = buildPoolConfig();
+const pool = mysql.createPool(poolConfig);
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -53,10 +88,37 @@ async function queryOne(sql, params = []) {
   return rows[0] || null;
 }
 
+async function runSchemaSeed() {
+  const schemaPath = path.join(__dirname, 'schema.sql');
+  if (!fs.existsSync(schemaPath)) return;
+
+  const rawSql = fs.readFileSync(schemaPath, 'utf8');
+  const cleanedSql = rawSql
+    .split(/\r?\n/)
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n');
+
+  const statements = cleanedSql
+    .split(/;\s*(?:\r?\n|$)/)
+    .map((s) => s.trim())
+    .filter((s) => s && !/^CREATE\s+DATABASE\b/i.test(s) && !/^USE\b/i.test(s));
+
+  for (const stmt of statements) {
+    await pool.query(stmt);
+  }
+  console.log('Initialized database tables and seed data from server/db/schema.sql');
+}
+
 async function initDatabase() {
   try {
     await pool.query('SELECT 1');
-    console.log(`Connected to MariaDB database "${process.env.DB_NAME || 'hms_db'}" on ${process.env.DB_HOST || 'localhost'}:${process.env.DB_PORT || 3306}`);
+    console.log(`Connected to MySQL/MariaDB database "${poolConfig.database}" on ${poolConfig.host}:${poolConfig.port}`);
+
+    const tables = await query("SHOW TABLES LIKE 'Roles'");
+    if (tables.length === 0) {
+      await runSchemaSeed();
+    }
+
     const cols = await query('SHOW COLUMNS FROM Medical_Records');
     const colNames = new Set(cols.map((c) => c.Field));
     if (!colNames.has('prescription_status')) {
@@ -69,8 +131,8 @@ async function initDatabase() {
       await pool.query('ALTER TABLE Medical_Records ADD COLUMN dispensed_at VARCHAR(50) NULL');
     }
   } catch (err) {
-    console.error('MariaDB connection warning:', err.message);
-    console.error('Make sure you imported server/db/schema.sql in phpMyAdmin and set DB_PASSWORD in .env');
+    console.error('Database connection warning:', err.message);
+    console.error('Check DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, and DB_SSL (or DATABASE_URL) environment variables.');
   }
 }
 
